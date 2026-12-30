@@ -6,6 +6,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -39,6 +41,9 @@ sealed class Mouse : IDisposable
         public int[] Rates;
     }
 
+    // Held while a Mouse is open: the tray app and the CLI would otherwise take each other's replies.
+    static readonly Mutex exclusive = CreateMutex();
+
     static Features known; // last detected mouse
     static readonly HashSet<string> notMice = new HashSet<string>();
 
@@ -54,9 +59,40 @@ sealed class Mouse : IDisposable
     public void Dispose()
     {
         device.Dispose();
+        exclusive.ReleaseMutex();
     }
 
+    static Mutex CreateMutex()
+    {
+        // Lets a normal process share a mutex created by an elevated one.
+        MutexSecurity security = new MutexSecurity();
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            MutexRights.FullControl, AccessControlType.Allow));
+        bool created;
+        return new Mutex(false, @"Local\rzmouse-device", out created, security);
+    }
+
+    // Must be disposed on the same thread, which owns the mutex.
     public static Mouse Open()
+    {
+        try
+        {
+            if (!exclusive.WaitOne(10000))
+                throw new Exception("Another rzmouse program is busy with the mouse. Try again");
+        }
+        catch (AbandonedMutexException) { } // the other program was killed; the mutex is ours now
+        try
+        {
+            return Find();
+        }
+        catch
+        {
+            exclusive.ReleaseMutex();
+            throw;
+        }
+    }
+
+    static Mouse Find()
     {
         List<string> paths = HidDevice.RazerPaths();
         notMice.IntersectWith(paths);
@@ -215,7 +251,7 @@ sealed class Mouse : IDisposable
     }
 
     // active: 1-based stage to switch to
-    public void SetStages(int[] stages, int active)
+    public void SetStages(int[] x, int[] y, int active)
     {
         if (features.StagesId == 0)
             throw new Exception("This mouse has no configurable DPI stages");
@@ -223,22 +259,22 @@ sealed class Mouse : IDisposable
         byte[] a = new byte[0x26];
         a[0] = 1; // persistent storage
         a[1] = (byte)active;
-        a[2] = (byte)stages.Length;
-        for (int i = 0; i < stages.Length; i++)
+        a[2] = (byte)x.Length;
+        for (int i = 0; i < x.Length; i++)
         {
             a[3 + i * 7] = (byte)i;
-            PutDpi(a, 4 + i * 7, stages[i], stages[i]);
+            PutDpi(a, 4 + i * 7, x[i], y[i]);
         }
         Send(features.StagesId, 0x04, 0x06, a);
 
         byte[] now = ReadStages();
-        bool kept = now[2] == stages.Length;
-        for (int i = 0; kept && i < stages.Length; i++)
-            kept = U16(now, 4 + i * 7) == stages[i] && U16(now, 6 + i * 7) == stages[i];
+        bool kept = now[2] == x.Length;
+        for (int i = 0; kept && i < x.Length; i++)
+            kept = U16(now, 4 + i * 7) == x[i] && U16(now, 6 + i * 7) == y[i];
         if (!kept)
             throw new Exception("The mouse did not accept those DPI stages as entered");
 
-        SetDpi(stages[active - 1], stages[active - 1]);
+        SetDpi(x[active - 1], y[active - 1]);
     }
 
     // Switches to one of the mouse's stages (1-based), like its DPI button does.

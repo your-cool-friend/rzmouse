@@ -157,24 +157,25 @@ sealed class StatCard : Control
     }
 }
 
-// Rounded frame around a text box that only accepts digits.
-sealed class NumberBox : Panel
+// Rounded frame around a text box for a DPI such as 800, or 800x1600 for separate X and Y.
+sealed class DpiBox : Panel
 {
     public readonly TextBox Input = new TextBox();
 
-    public NumberBox()
+    public DpiBox()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.IBeam;
         Input.BorderStyle = BorderStyle.None;
         Input.TextAlign = HorizontalAlignment.Center;
-        Input.MaxLength = 5;
+        Input.MaxLength = 11;
         Input.BackColor = Theme.Surface;
         Input.ForeColor = Theme.Text;
         Input.KeyPress += delegate(object s, KeyPressEventArgs e)
         {
-            e.Handled = !char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9');
+            e.Handled = !char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9')
+                && e.KeyChar != 'x' && e.KeyChar != 'X';
         };
         Input.Enter += delegate { Input.SelectAll(); Invalidate(); };
         Input.Leave += delegate { Invalidate(); };

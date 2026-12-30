@@ -64,7 +64,7 @@ sealed class MainForm : Form
     readonly Label title, status, message, divider, razerStatus, razerMessage;
     readonly StatCard dpiCard, rateCard;
     readonly FlatButton[] dpiButtons = new FlatButton[Mouse.MaxStages];
-    readonly NumberBox[] dpiBoxes = new NumberBox[Mouse.MaxStages]; // replace the buttons while editing
+    readonly DpiBox[] dpiBoxes = new DpiBox[Mouse.MaxStages]; // replace the buttons while editing
     readonly FlatButton[] rateButtons = new FlatButton[Rates.Length];
     readonly FlatButton edit, save, cancel, razerButton, uninstallButton;
     readonly NotifyIcon tray;
@@ -110,7 +110,7 @@ sealed class MainForm : Form
             int index = i;
             dpiButtons[i] = AddButton("", 0, 186, 10, 38);
             dpiButtons[i].Click += delegate { ClickDpi(index); };
-            NumberBox box = new NumberBox();
+            DpiBox box = new DpiBox();
             box.SetBounds(0, 186, 10, 38);
             box.Input.AccessibleName = "DPI value " + (i + 1);
             box.Visible = false;
@@ -137,6 +137,7 @@ sealed class MainForm : Form
         ToggleSwitch startup = new ToggleSwitch();
         startup.Text = "Start with Windows";
         startup.SetBounds(20, 356, 380, 32);
+        RepairStartup();
         startup.Checked = StartsWithWindows();
         startup.CheckedChanged += delegate { SetStartsWithWindows(startup.Checked); };
         Controls.Add(startup);
@@ -255,9 +256,9 @@ sealed class MainForm : Form
     {
         if (shown == null)
             return;
-        int[] values = shown.StagesX ?? new[] { shown.DpiX };
+        int[] x = shown.StagesX ?? new[] { shown.DpiX }, y = shown.StagesY ?? new[] { shown.DpiY };
         for (int i = 0; i < dpiBoxes.Length; i++)
-            dpiBoxes[i].Input.Text = i < values.Length ? values[i].ToString() : "";
+            dpiBoxes[i].Input.Text = i < x.Length ? DpiText(x[i], y[i]) : "";
         SetEditing(true);
         dpiBoxes[focus].Input.Focus();
     }
@@ -290,25 +291,26 @@ sealed class MainForm : Form
     {
         if (saving || shown == null)
             return;
-        List<int> values = new List<int>();
+        List<int> xs = new List<int>(), ys = new List<int>();
         int active = 1;
         for (int i = 0; i < dpiBoxes.Length; i++)
         {
             TextBox box = dpiBoxes[i].Input;
             if (!dpiBoxes[i].Visible || box.Text.Trim() == "")
                 continue;
-            int dpi;
-            if (!int.TryParse(box.Text, out dpi) || dpi < Mouse.MinDpi || dpi > Mouse.MaxDpi)
+            int x, y;
+            if (!ParseDpi(box.Text, out x, out y))
             {
-                ShowMessage("DPI must be " + Mouse.MinDpi + " to " + Mouse.MaxDpi);
+                ShowMessage("DPI must be " + Mouse.MinDpi + " to " + Mouse.MaxDpi + ", or two values like 800x1600");
                 box.Focus();
                 return;
             }
-            values.Add(dpi);
+            xs.Add(x);
+            ys.Add(y);
             if (i == ActiveDpi(shown))
-                active = values.Count; // stay on the same stage
+                active = xs.Count; // stay on the same stage
         }
-        if (values.Count == 0)
+        if (xs.Count == 0)
         {
             ShowMessage("Enter at least one DPI");
             dpiBoxes[0].Input.Focus();
@@ -321,9 +323,9 @@ sealed class MainForm : Form
         bool saved = await Run(m =>
         {
             if (stages)
-                m.SetStages(values.ToArray(), active);
+                m.SetStages(xs.ToArray(), ys.ToArray(), active);
             else
-                m.SetDpi(values[0], values[0]);
+                m.SetDpi(xs[0], ys[0]);
         });
         saving = false;
         save.Enabled = shown != null;
@@ -395,7 +397,17 @@ sealed class MainForm : Form
 
     static string DpiText(int x, int y)
     {
-        return x == y ? x.ToString() : x + " x " + y;
+        return x == y ? x.ToString() : x + "x" + y;
+    }
+
+    // Reads what DpiText writes. Returns false if it is malformed or out of range.
+    static bool ParseDpi(string text, out int x, out int y)
+    {
+        string[] parts = text.Trim().ToLowerInvariant().Split('x');
+        y = 0;
+        if (!int.TryParse(parts[0], out x) || parts.Length > 2 || !int.TryParse(parts[parts.Length - 1], out y))
+            return false;
+        return x >= Mouse.MinDpi && x <= Mouse.MaxDpi && y >= Mouse.MinDpi && y <= Mouse.MaxDpi;
     }
 
     void ShowState(MouseState state)
@@ -566,7 +578,8 @@ sealed class MainForm : Form
     {
         bool stages = shown == null || shown.StagesX != null;
         message.Text = error ?? (editing
-            ? "Enter " + Mouse.MinDpi + " to " + Mouse.MaxDpi + "." + (stages ? " Leave a box empty to remove it." : "")
+            ? "Enter " + Mouse.MinDpi + " to " + Mouse.MaxDpi + ", or 800x1600 for separate X and Y."
+                + (stages ? " Leave a box empty to remove it." : "")
             : stages ? "Click to switch. The mouse's DPI button cycles through these."
             : "Click to switch, or Edit to set another value.");
         message.ForeColor = error != null ? Theme.Error : Theme.Muted;
@@ -604,6 +617,18 @@ sealed class MainForm : Form
     {
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("rzmouse.ico"))
             return new Icon(stream, size);
+    }
+
+    // Points the startup entry here if the file it names is gone, i.e. the app was moved.
+    static void RepairStartup()
+    {
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
+        {
+            string command = key == null ? null : key.GetValue(RunName) as string;
+            if (command == null || System.IO.File.Exists(command.Replace("--tray", "").Trim(' ', '"')))
+                return;
+        }
+        SetStartsWithWindows(true);
     }
 
     static bool StartsWithWindows()

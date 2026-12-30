@@ -55,7 +55,7 @@ static class Program
             int[] stages = new int[count];
             for (int i = 0; i < count; i++)
                 stages[i] = ParseDpi(args[i + 1]);
-            return m => m.SetStages(stages, 1);
+            return m => m.SetStages(stages, stages, 1);
         }
 
         if (name == "poll" && count == 1)

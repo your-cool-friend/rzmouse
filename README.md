@@ -12,6 +12,8 @@ There is nothing to install. You need 64-bit Windows 10 or 11.
 2. Windows may warn you because the app isn't signed. If you trust it, click **More info**, then **Run anyway**.
 3. The settings window opens. Closing it keeps the app in the tray by the clock; click the blue mouse icon to open it again. To quit, right-click the icon and choose **Exit**.
 
+**To update,** download the new version and open it. It closes the old one, replaces it in its folder and starts it again, with your settings unchanged. You can then delete the download. An old copy is found if it is running or starts with Windows; from version 1.1.2 on, it is always found unless you moved it.
+
 ## What it does
 
 - **Current settings:** the DPI and polling rate your mouse is using are shown at the top.

@@ -8,7 +8,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 static class TrayProgram
 {
@@ -20,8 +19,12 @@ static class TrayProgram
         if (args.Contains(RazerSoftware.OnArgument))
             return RazerSoftware.SwitchMachine(true);
 
+        bool tray = args.Contains(Installation.TrayArgument), updated = args.Contains(Installation.UpdatedArgument);
+        if (!updated && !args.Contains(Installation.HandedOverArgument) && Installation.HandOver(tray))
+            return 0;
+
         bool first;
-        using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\rzmouse-show", out first))
+        using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, Installation.RunningEvent, out first))
         {
             if (!first)
             {
@@ -30,6 +33,7 @@ static class TrayProgram
                 return 0;
             }
 
+            Installation.RememberPath();
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -38,8 +42,10 @@ static class TrayProgram
                 IntPtr handle = form.Handle; // BeginInvoke needs a handle even while hidden
                 ThreadPool.RegisterWaitForSingleObject(show,
                     delegate { form.BeginInvoke(new Action(form.Open)); }, null, -1, false);
-                if (!args.Contains("--tray"))
+                if (!tray)
                     form.Open();
+                if (updated)
+                    form.ShowUpdated();
                 Application.Run();
             }
         }
@@ -54,10 +60,6 @@ static class TrayProgram
 
 sealed class MainForm : Form
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string RunName = "rzmouse";
-    static readonly string RunCommand = "\"" + Application.ExecutablePath + "\" --tray";
-
     static readonly int[] Rates = { 125, 500, 1000, 2000, 4000, 8000 };
     static readonly int[] Presets = { 400, 800, 1600, 3200, 6400 }; // offered if the mouse has no stages
 
@@ -67,6 +69,7 @@ sealed class MainForm : Form
     readonly DpiBox[] dpiBoxes = new DpiBox[Mouse.MaxStages]; // replace the buttons while editing
     readonly FlatButton[] rateButtons = new FlatButton[Rates.Length];
     readonly FlatButton edit, save, cancel, razerButton, uninstallButton;
+    readonly ToggleSwitch startup;
     readonly NotifyIcon tray;
     readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
     readonly SemaphoreSlim mouseGate = new SemaphoreSlim(1); // one exchange with the mouse at a time
@@ -134,12 +137,16 @@ sealed class MainForm : Form
             rateButtons[i].Click += delegate { Start(m => m.SetPoll(hz)); };
         }
 
-        ToggleSwitch startup = new ToggleSwitch();
+        startup = new ToggleSwitch();
         startup.Text = "Start with Windows";
         startup.SetBounds(20, 356, 380, 32);
-        RepairStartup();
-        startup.Checked = StartsWithWindows();
-        startup.CheckedChanged += delegate { SetStartsWithWindows(startup.Checked); };
+        Installation.RepairStartup();
+        startup.Checked = Installation.StartsWithWindows();
+        startup.CheckedChanged += delegate
+        {
+            if (startup.Checked != Installation.StartsWithWindows()) // not when Open refreshes it
+                Installation.SetStartsWithWindows(startup.Checked);
+        };
         Controls.Add(startup);
 
         divider = AddLabel("", 20, 402, 380, 1, Theme.Text);
@@ -185,12 +192,19 @@ sealed class MainForm : Form
         if (!Visible)
         {
             EndEdit(); // drop edits abandoned when the window was closed
+            startup.Checked = Installation.StartsWithWindows(); // may have changed in Task Manager
             Start(null);
             ShowRazer(null);
         }
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
+    }
+
+    public void ShowUpdated()
+    {
+        tray.ShowBalloonTip(5000, "Updated to version " + Application.ProductVersion,
+            "You can delete the file you downloaded.", ToolTipIcon.Info);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -617,35 +631,6 @@ sealed class MainForm : Form
     {
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("rzmouse.ico"))
             return new Icon(stream, size);
-    }
-
-    // Points the startup entry here if the file it names is gone, i.e. the app was moved.
-    static void RepairStartup()
-    {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
-        {
-            string command = key == null ? null : key.GetValue(RunName) as string;
-            if (command == null || System.IO.File.Exists(command.Replace("--tray", "").Trim(' ', '"')))
-                return;
-        }
-        SetStartsWithWindows(true);
-    }
-
-    static bool StartsWithWindows()
-    {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
-            return key != null && RunCommand.Equals(key.GetValue(RunName) as string, StringComparison.OrdinalIgnoreCase);
-    }
-
-    static void SetStartsWithWindows(bool enabled)
-    {
-        using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
-        {
-            if (enabled)
-                key.SetValue(RunName, RunCommand);
-            else
-                key.DeleteValue(RunName, false);
-        }
     }
 
     [DllImport("dwmapi.dll")]

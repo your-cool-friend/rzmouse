@@ -14,7 +14,8 @@ There is nothing to install. You need 64-bit Windows 10 or 11.
 
 ## What it does
 
-- **DPI stages:** enter up to five values and click **Apply**. The DPI button on your mouse switches between them. Mice without stages get a single DPI box.
+- **Current settings:** the DPI and polling rate your mouse is using are shown at the top.
+- **DPI:** click a value to switch to it. Click **Edit** or **+** to choose up to five values; the DPI button on your mouse switches between the same ones. Mice without stages get common values to click, and **Edit** sets any other.
 - **Polling rate:** click the rate you want. Only rates your mouse supports are shown.
 - **Start with Windows:** opens the app in the tray when you sign in.
 - **Turn off / Turn back on:** stops Razer's own software and keeps it from starting with Windows, without uninstalling it. You can undo this at any time.

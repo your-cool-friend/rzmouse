@@ -52,28 +52,6 @@ static class TrayProgram
     static extern bool SetProcessDPIAware();
 }
 
-static class Theme
-{
-    public static readonly Color Back = Color.FromArgb(24, 26, 31);
-    public static readonly Color Surface = Color.FromArgb(39, 42, 50);
-    public static readonly Color Hover = Color.FromArgb(54, 58, 69);
-    public static readonly Color Text = Color.FromArgb(232, 234, 238);
-    public static readonly Color Muted = Color.FromArgb(150, 156, 168);
-    public static readonly Color Accent = Color.FromArgb(77, 163, 255);
-    public static readonly Color Error = Color.FromArgb(255, 107, 107);
-}
-
-sealed class MenuColors : ProfessionalColorTable
-{
-    public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
-    public override Color ImageMarginGradientBegin { get { return Theme.Surface; } }
-    public override Color ImageMarginGradientMiddle { get { return Theme.Surface; } }
-    public override Color ImageMarginGradientEnd { get { return Theme.Surface; } }
-    public override Color MenuBorder { get { return Theme.Hover; } }
-    public override Color MenuItemBorder { get { return Theme.Hover; } }
-    public override Color MenuItemSelected { get { return Theme.Hover; } }
-}
-
 sealed class MainForm : Form
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -81,17 +59,21 @@ sealed class MainForm : Form
     static readonly string RunCommand = "\"" + Application.ExecutablePath + "\" --tray";
 
     static readonly int[] Rates = { 125, 500, 1000, 2000, 4000, 8000 };
+    static readonly int[] Presets = { 400, 800, 1600, 3200, 6400 }; // offered if the mouse has no stages
 
-    readonly Label title, status, dpiLabel, current, hint, message, razerStatus, razerMessage;
-    readonly TextBox[] stageBoxes = new TextBox[Mouse.MaxStages];
-    readonly Button[] rateButtons = new Button[Rates.Length];
-    readonly Button apply, razerButton, uninstallButton;
+    readonly Label title, status, message, divider, razerStatus, razerMessage;
+    readonly StatCard dpiCard, rateCard;
+    readonly FlatButton[] dpiButtons = new FlatButton[Mouse.MaxStages];
+    readonly NumberBox[] dpiBoxes = new NumberBox[Mouse.MaxStages]; // replace the buttons while editing
+    readonly FlatButton[] rateButtons = new FlatButton[Rates.Length];
+    readonly FlatButton edit, save, cancel, razerButton, uninstallButton;
     readonly NotifyIcon tray;
     readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
     readonly SemaphoreSlim mouseGate = new SemaphoreSlim(1); // one exchange with the mouse at a time
-    int[] loadedStages; // stages last copied into the boxes; null while disconnected
-    bool hasStages = true;
+    MouseState shown; // null while disconnected
+    bool editing, saving;
     bool razerOn;
+    bool restoreFailed; // turning Razer's software back on was incomplete; offer it again
     bool razerBusy; // switching or uninstalling Razer's software
 
     public MainForm()
@@ -99,7 +81,7 @@ sealed class MainForm : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(400, 446);
+        ClientSize = new Size(420, 540);
         Text = "Mouse settings";
         Font = new Font("Segoe UI", 9.5f);
         BackColor = Theme.Back;
@@ -109,68 +91,75 @@ sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = LoadIcon(SystemInformation.IconSize);
 
-        title = AddLabel("Razer mouse", 18, 14, 262, 30, Theme.Text);
+        Font heading = new Font("Segoe UI Semibold", 10.5f);
+        title = AddLabel("Razer mouse", 17, 14, 250, 32, Theme.Text);
         title.Font = new Font("Segoe UI Semibold", 13f);
         title.AutoEllipsis = true;
-        status = AddLabel("", 280, 14, 100, 30, Theme.Muted);
+        status = AddLabel("", 270, 14, 133, 32, Theme.Muted);
         status.TextAlign = ContentAlignment.MiddleRight;
 
-        dpiLabel = AddLabel("DPI stages", 18, 62, 150, 22, Theme.Text);
-        current = AddLabel("", 180, 62, 200, 22, Theme.Muted);
-        current.TextAlign = ContentAlignment.MiddleRight;
-        for (int i = 0; i < stageBoxes.Length; i++)
+        dpiCard = AddCard("Current DPI", 20);
+        rateCard = AddCard("Current polling rate", 216);
+
+        AddLabel("DPI", 17, 150, 200, 28, Theme.Text).Font = heading;
+        edit = AddButton("Edit", 336, 150, 64, 28);
+        edit.AccessibleName = "Edit DPI values";
+        edit.Click += delegate { BeginEdit(0); };
+        for (int i = 0; i < dpiButtons.Length; i++)
         {
-            TextBox box = new TextBox();
-            box.SetBounds(20 + i * 74, 88, 64, 25);
-            box.AccessibleName = "DPI stage " + (i + 1);
-            box.MaxLength = 5;
-            box.TextAlign = HorizontalAlignment.Center;
-            box.BorderStyle = BorderStyle.FixedSingle;
-            box.BackColor = Theme.Surface;
-            box.ForeColor = Theme.Text;
-            box.KeyPress += delegate(object s, KeyPressEventArgs e)
-            {
-                e.Handled = !char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9');
-            };
-            stageBoxes[i] = box;
+            int index = i;
+            dpiButtons[i] = AddButton("", 0, 186, 10, 38);
+            dpiButtons[i].Click += delegate { ClickDpi(index); };
+            NumberBox box = new NumberBox();
+            box.SetBounds(0, 186, 10, 38);
+            box.Input.AccessibleName = "DPI value " + (i + 1);
+            box.Visible = false;
+            dpiBoxes[i] = box;
             Controls.Add(box);
         }
-        hint = AddLabel("The mouse's DPI button cycles through these.", 18, 118, 364, 20, Theme.Muted);
-        message = AddLabel("", 18, 144, 270, 40, Theme.Muted);
-        apply = AddButton("Apply", 300, 148, 80, 30);
-        apply.Click += delegate { ApplyStages(); };
-        AcceptButton = apply;
+        cancel = AddButton("Cancel", 264, 150, 64, 28);
+        cancel.Visible = false;
+        cancel.Click += delegate { EndEdit(); };
+        save = AddButton("Save", 336, 150, 64, 28);
+        save.Active = true;
+        save.Visible = false;
+        save.Click += delegate { SaveDpi(); };
+        message = AddLabel("", 17, 228, 386, 38, Theme.Muted);
 
-        AddLabel("Polling rate (Hz)", 18, 194, 200, 22, Theme.Text);
+        AddLabel("Polling rate (Hz)", 17, 270, 200, 28, Theme.Text).Font = heading;
         for (int i = 0; i < rateButtons.Length; i++)
         {
             int hz = Rates[i];
-            rateButtons[i] = AddButton(hz.ToString(), 20 + i * 61, 220, 55, 30);
-            rateButtons[i].Click += delegate { Run(m => m.SetPoll(hz), "Polling rate set to " + hz + " Hz"); };
+            rateButtons[i] = AddButton(hz.ToString(), 0, 302, 10, 38);
+            rateButtons[i].Click += delegate { Start(m => m.SetPoll(hz)); };
         }
 
-        CheckBox startup = new CheckBox();
+        ToggleSwitch startup = new ToggleSwitch();
         startup.Text = "Start with Windows";
-        startup.SetBounds(20, 270, 200, 26);
-        startup.FlatStyle = FlatStyle.Flat;
+        startup.SetBounds(20, 356, 380, 32);
         startup.Checked = StartsWithWindows();
         startup.CheckedChanged += delegate { SetStartsWithWindows(startup.Checked); };
         Controls.Add(startup);
 
-        AddLabel("", 20, 308, 360, 1, Theme.Text).BackColor = Theme.Hover;
-        AddLabel("Razer's own software", 18, 320, 200, 22, Theme.Text);
-        razerStatus = AddLabel("", 220, 320, 160, 22, Theme.Muted);
+        divider = AddLabel("", 20, 402, 380, 1, Theme.Text);
+        divider.BackColor = Theme.Hover;
+        AddLabel("Razer's own software", 17, 414, 220, 28, Theme.Text).Font = heading;
+        razerStatus = AddLabel("", 243, 414, 160, 28, Theme.Muted);
         razerStatus.TextAlign = ContentAlignment.MiddleRight;
-        razerMessage = AddLabel("", 18, 346, 250, 42, Theme.Muted);
-        razerButton = AddButton("Turn off", 280, 352, 100, 30);
+        razerMessage = AddLabel("", 17, 442, 268, 42, Theme.Muted);
+        razerButton = AddButton("Turn off", 296, 446, 104, 32);
         razerButton.Enabled = false;
         razerButton.Click += delegate { SwitchRazer(); };
-        AddLabel("Or remove it from this PC for good.", 18, 396, 250, 30, Theme.Muted);
-        uninstallButton = AddButton("Uninstall...", 280, 396, 100, 30);
+        AddLabel("Or remove it from this PC for good.", 17, 490, 268, 32, Theme.Muted);
+        uninstallButton = AddButton("Uninstall...", 296, 490, 104, 32);
         uninstallButton.Enabled = false;
         uninstallButton.Click += delegate { UninstallRazer(); };
         ResumeLayout(false);
         PerformAutoScale();
+        Arrange(dpiButtons, dpiButtons.Length);
+        Arrange(dpiBoxes, dpiBoxes.Length);
+        ShowState(null);
+        status.Text = "";
 
         ContextMenuStrip menu = new ContextMenuStrip();
         menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors());
@@ -187,16 +176,15 @@ sealed class MainForm : Form
 
         // Tracks the DPI button and unplugging, only while the window is visible.
         refresh.Interval = 1000;
-        refresh.Tick += delegate { Run(null, null); };
+        refresh.Tick += delegate { Start(null); };
     }
 
     public void Open()
     {
         if (!Visible)
         {
-            message.Text = "";
-            loadedStages = null; // drop edits abandoned when the window was closed
-            Run(null, null);
+            EndEdit(); // drop edits abandoned when the window was closed
+            Start(null);
             ShowRazer(null);
         }
         Show();
@@ -251,38 +239,108 @@ sealed class MainForm : Form
         base.Dispose(disposing);
     }
 
-    void ApplyStages()
+    void ClickDpi(int index)
     {
-        List<int> stages = new List<int>();
-        foreach (TextBox box in stageBoxes)
+        if (shown == null)
+            return;
+        if (shown.StagesX == null)
+            Start(m => m.SetDpi(Presets[index], Presets[index]));
+        else if (index < shown.StagesX.Length)
+            Start(m => m.SelectStage(index + 1));
+        else
+            BeginEdit(shown.StagesX.Length); // first empty box
+    }
+
+    void BeginEdit(int focus)
+    {
+        if (shown == null)
+            return;
+        int[] values = shown.StagesX ?? new[] { shown.DpiX };
+        for (int i = 0; i < dpiBoxes.Length; i++)
+            dpiBoxes[i].Input.Text = i < values.Length ? values[i].ToString() : "";
+        SetEditing(true);
+        dpiBoxes[focus].Input.Focus();
+    }
+
+    void EndEdit()
+    {
+        bool focus = editing;
+        SetEditing(false);
+        if (focus)
+            edit.Focus();
+    }
+
+    void SetEditing(bool on)
+    {
+        editing = on;
+        int boxes = shown != null && shown.StagesX == null ? 1 : dpiBoxes.Length;
+        for (int i = 0; i < dpiBoxes.Length; i++)
         {
-            if (box.Text.Trim() == "")
+            dpiBoxes[i].Visible = on && i < boxes;
+            dpiButtons[i].Visible = !on;
+        }
+        save.Visible = cancel.Visible = on;
+        edit.Visible = !on;
+        AcceptButton = on ? save : null;
+        CancelButton = on ? cancel : null;
+        ShowMessage(null);
+    }
+
+    async void SaveDpi()
+    {
+        if (saving || shown == null)
+            return;
+        List<int> values = new List<int>();
+        int active = 1;
+        for (int i = 0; i < dpiBoxes.Length; i++)
+        {
+            TextBox box = dpiBoxes[i].Input;
+            if (!dpiBoxes[i].Visible || box.Text.Trim() == "")
                 continue;
             int dpi;
             if (!int.TryParse(box.Text, out dpi) || dpi < Mouse.MinDpi || dpi > Mouse.MaxDpi)
             {
-                ShowMessage("DPI must be " + Mouse.MinDpi + " to " + Mouse.MaxDpi, true);
+                ShowMessage("DPI must be " + Mouse.MinDpi + " to " + Mouse.MaxDpi);
                 box.Focus();
                 return;
             }
-            stages.Add(dpi);
+            values.Add(dpi);
+            if (i == ActiveDpi(shown))
+                active = values.Count; // stay on the same stage
         }
-        if (stages.Count == 0)
+        if (values.Count == 0)
         {
-            ShowMessage("Enter at least one DPI", true);
+            ShowMessage("Enter at least one DPI");
+            dpiBoxes[0].Input.Focus();
             return;
         }
-        if (hasStages)
-            Run(m => m.SetStages(stages.ToArray()), "DPI applied");
-        else
-            Run(m => m.SetDpi(stages[0], stages[0]), "DPI applied");
+
+        bool stages = shown.StagesX != null;
+        saving = true;
+        save.Enabled = false;
+        bool saved = await Run(m =>
+        {
+            if (stages)
+                m.SetStages(values.ToArray(), active);
+            else
+                m.SetDpi(values[0], values[0]);
+        });
+        saving = false;
+        save.Enabled = shown != null;
+        if (saved && editing)
+            EndEdit();
     }
 
-    // Applies a change, if any, then shows what the mouse reports.
-    async void Run(Action<Mouse> change, string done)
+    async void Start(Action<Mouse> change)
+    {
+        await Run(change);
+    }
+
+    // Applies a change, if any, then shows what the mouse reports. Returns whether all of it worked.
+    async Task<bool> Run(Action<Mouse> change)
     {
         if (change == null && mouseGate.CurrentCount == 0)
-            return; // a periodic refresh can skip a turn
+            return true; // a periodic refresh can skip a turn
 
         MouseState state = null;
         string error = null;
@@ -308,50 +366,87 @@ sealed class MainForm : Form
         });
         mouseGate.Release();
 
-        bool reconnected = state != null && loadedStages == null;
+        bool reconnected = state != null && shown == null;
         ShowState(state);
-        if (state == null)
-            ShowMessage(error, true);
-        else if (change != null)
-            ShowMessage(error ?? done, error != null);
-        else if (reconnected)
-            ShowMessage("", false);
+        if (error != null || change != null || reconnected)
+            ShowMessage(error);
+        return error == null;
+    }
+
+    // Index of the DPI button matching the mouse's current DPI, or -1.
+    static int ActiveDpi(MouseState state)
+    {
+        if (state.StagesX == null)
+            return state.DpiX == state.DpiY ? Array.IndexOf(Presets, state.DpiX) : -1;
+        // Several stages can have the same DPI, so try the one the mouse reports first.
+        int reported = state.ActiveStage - 1;
+        if (reported >= 0 && reported < state.StagesX.Length && IsStage(state, reported))
+            return reported;
+        for (int i = 0; i < state.StagesX.Length; i++)
+            if (IsStage(state, i))
+                return i;
+        return -1;
+    }
+
+    static bool IsStage(MouseState state, int i)
+    {
+        return state.StagesX[i] == state.DpiX && state.StagesY[i] == state.DpiY;
+    }
+
+    static string DpiText(int x, int y)
+    {
+        return x == y ? x.ToString() : x + " x " + y;
     }
 
     void ShowState(MouseState state)
     {
+        shown = state;
         bool connected = state != null;
         title.Text = connected ? state.Name : "Razer mouse";
-        status.Text = connected ? "Connected" : "Not connected";
+        status.Text = connected ? "\u25CF Connected" : "\u25CF Not connected";
         status.ForeColor = connected ? Theme.Accent : Theme.Error;
-        current.Text = !connected ? ""
-            : "Current: " + state.DpiX + (state.DpiX == state.DpiY ? "" : " x " + state.DpiY);
+        dpiCard.Text = connected ? DpiText(state.DpiX, state.DpiY) : "\u2013";
+        rateCard.Text = connected && state.PollRate > 0 ? state.PollRate + " Hz" : "\u2013";
 
-        // Refill only when the mouse's stages changed, so polling never overwrites typing.
-        int[] stages = connected ? state.StagesX ?? new[] { state.DpiX } : null;
-        if (connected && (loadedStages == null || !stages.SequenceEqual(loadedStages)))
-            for (int i = 0; i < stageBoxes.Length; i++)
-                stageBoxes[i].Text = i < stages.Length ? stages[i].ToString() : "";
-        loadedStages = stages;
-
-        if (connected)
+        edit.Enabled = connected;
+        save.Enabled = connected && !saving;
+        int activeDpi = connected ? ActiveDpi(state) : -1;
+        for (int i = 0; i < dpiButtons.Length; i++)
         {
-            hasStages = state.StagesX != null;
-            dpiLabel.Text = hasStages ? "DPI stages" : "DPI";
-            hint.Visible = hasStages;
-            for (int i = 1; i < stageBoxes.Length; i++)
-                stageBoxes[i].Visible = hasStages;
+            FlatButton button = dpiButtons[i];
+            button.Enabled = connected;
+            button.Active = i == activeDpi;
+            if (!connected)
+                continue;
+            bool empty = state.StagesX != null && i >= state.StagesX.Length;
+            button.Text = empty ? "+" : state.StagesX == null ? Presets[i].ToString()
+                : DpiText(state.StagesX[i], state.StagesY[i]);
+            button.AccessibleName = empty ? "Add a DPI value" : button.Text + " DPI";
         }
 
-        apply.Enabled = connected;
+        int rates = 0;
         for (int i = 0; i < rateButtons.Length; i++)
         {
-            bool active = connected && Rates[i] == state.PollRate;
+            bool offered = !connected || state.Rates.Contains(Rates[i]);
             rateButtons[i].Enabled = connected;
-            rateButtons[i].Visible = !connected || state.Rates.Contains(Rates[i]);
-            rateButtons[i].BackColor = active ? Theme.Accent : Theme.Surface;
-            rateButtons[i].ForeColor = active ? Theme.Back : Theme.Text;
-            rateButtons[i].FlatAppearance.MouseOverBackColor = active ? Theme.Accent : Theme.Hover;
+            rateButtons[i].Visible = offered;
+            rateButtons[i].Active = connected && Rates[i] == state.PollRate;
+            if (offered)
+                rates++;
+        }
+        // Supported rates are always the first ones, so hidden buttons leave no gaps.
+        Arrange(rateButtons, rates);
+    }
+
+    // Spreads a row of controls over the content width in equal columns.
+    void Arrange(Control[] row, int columns)
+    {
+        int gap = divider.Width * 8 / 380;
+        for (int i = 0; i < columns; i++)
+        {
+            int left = divider.Left + i * (divider.Width + gap) / columns;
+            int right = divider.Left + (i + 1) * (divider.Width + gap) / columns - gap;
+            row[i].SetBounds(left, 0, right - left, 0, BoundsSpecified.X | BoundsSpecified.Width);
         }
     }
 
@@ -373,10 +468,10 @@ sealed class MainForm : Form
         if (razerBusy)
             return; // a change started meanwhile and will show its own result
         bool gone = !on && !canRestore && !installed;
-        razerOn = on;
+        razerOn = on && !(restoreFailed && canRestore);
         razerStatus.Text = error != null ? "Unknown" : gone ? "Not installed" : on ? "On" : "Off";
         uninstallButton.Enabled = installed;
-        razerButton.Text = on || !canRestore ? "Turn off" : "Turn back on";
+        razerButton.Text = razerOn || !canRestore ? "Turn off" : "Turn back on";
         razerButton.Enabled = on || canRestore;
         razerMessage.Text = error ?? result ?? (on
             ? "Turn off stops it and keeps it from starting, without uninstalling."
@@ -447,21 +542,42 @@ sealed class MainForm : Form
             try
             {
                 if (!RazerSoftware.Switch(turnOn))
+                {
                     result = "Cancelled. Nothing was changed.";
-                else if (turnOn)
+                    return;
+                }
+                restoreFailed = false;
+                if (turnOn)
                     result = "Restored. Open Synapse or restart Windows to use it.";
             }
-            catch (Exception e) { result = e.Message; }
+            catch (Exception e)
+            {
+                restoreFailed = turnOn;
+                result = e.Message;
+            }
         });
         razerBusy = false;
         uninstallButton.Enabled = RazerSoftware.Installed().Any();
         ShowRazer(result);
     }
 
-    void ShowMessage(string text, bool error)
+    // Shows an error below the DPI row, or a hint if there is none.
+    void ShowMessage(string error)
     {
-        message.Text = text;
-        message.ForeColor = error ? Theme.Error : Theme.Muted;
+        bool stages = shown == null || shown.StagesX != null;
+        message.Text = error ?? (editing
+            ? "Enter " + Mouse.MinDpi + " to " + Mouse.MaxDpi + "." + (stages ? " Leave a box empty to remove it." : "")
+            : stages ? "Click to switch. The mouse's DPI button cycles through these."
+            : "Click to switch, or Edit to set another value.");
+        message.ForeColor = error != null ? Theme.Error : Theme.Muted;
+    }
+
+    StatCard AddCard(string caption, int x)
+    {
+        StatCard card = new StatCard(caption);
+        card.SetBounds(x, 58, 184, 76);
+        Controls.Add(card);
+        return card;
     }
 
     Label AddLabel(string text, int x, int y, int width, int height, Color color)
@@ -475,15 +591,11 @@ sealed class MainForm : Form
         return label;
     }
 
-    Button AddButton(string text, int x, int y, int width, int height)
+    FlatButton AddButton(string text, int x, int y, int width, int height)
     {
-        Button button = new Button();
+        FlatButton button = new FlatButton();
         button.Text = text;
         button.SetBounds(x, y, width, height);
-        button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = Theme.Hover;
-        button.BackColor = Theme.Surface;
         Controls.Add(button);
         return button;
     }

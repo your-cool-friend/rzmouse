@@ -214,14 +214,15 @@ sealed class Mouse : IDisposable
             throw new Exception("The mouse did not accept that DPI; it is using " + U16(now, 1) + " x " + U16(now, 3));
     }
 
-    public void SetStages(int[] stages)
+    // active: 1-based stage to switch to
+    public void SetStages(int[] stages, int active)
     {
         if (features.StagesId == 0)
             throw new Exception("This mouse has no configurable DPI stages");
 
         byte[] a = new byte[0x26];
         a[0] = 1; // persistent storage
-        a[1] = 1; // active stage
+        a[1] = (byte)active;
         a[2] = (byte)stages.Length;
         for (int i = 0; i < stages.Length; i++)
         {
@@ -237,7 +238,24 @@ sealed class Mouse : IDisposable
         if (!kept)
             throw new Exception("The mouse did not accept those DPI stages as entered");
 
-        SetDpi(stages[0], stages[0]);
+        SetDpi(stages[active - 1], stages[active - 1]);
+    }
+
+    // Switches to one of the mouse's stages (1-based), like its DPI button does.
+    public void SelectStage(int stage)
+    {
+        byte[] a = ReadStages();
+        if (stage > a[2])
+            throw new Exception("The mouse no longer has that DPI stage");
+        Array.Resize(ref a, 0x26);
+        a[0] = 1; // persistent storage
+        a[1] = (byte)stage;
+        for (int i = 0; i < a[2]; i++)
+            a[3 + i * 7] = (byte)i;
+        Send(features.StagesId, 0x04, 0x06, a);
+
+        int offset = 4 + (stage - 1) * 7;
+        SetDpi(U16(a, offset), U16(a, offset + 2));
     }
 
     public void SetPoll(int hz)

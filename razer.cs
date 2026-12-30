@@ -40,7 +40,7 @@ static class RazerSoftware
     static readonly string[] Folders = new[] { "ProgramW6432", "ProgramFiles(x86)", "ProgramData", "LocalAppData" }
         .Select(Environment.GetEnvironmentVariable)
         .Where(root => !string.IsNullOrEmpty(root))
-        .Select(root => root + @"\Razer").ToArray();
+        .SelectMany(root => new[] { root + @"\Razer\", root + @"\Razer Chroma SDK\" }).ToArray();
 
     // Startup keys and the matching StartupApproved key, which is what Task Manager toggles.
     static readonly string[,] StartupKeys =
@@ -269,13 +269,16 @@ static class RazerSoftware
     static bool RestoreServices()
     {
         bool ok = true;
-        foreach (KeyValuePair<string, string> service in TakeSaved(Registry.LocalMachine, SavedServices))
+        foreach (KeyValuePair<string, string> service in Saved(Registry.LocalMachine, SavedServices))
         {
-            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(ServicesKey + "\\" + service.Key))
-                if (key == null)
-                    continue; // uninstalled since
-            ok &= Configure(service.Key, service.Value);
-            if (service.Value != "demand")
+            bool exists = ServiceExists(service.Key); // false if uninstalled since
+            if (exists && !Configure(service.Key, service.Value))
+            {
+                ok = false;
+                continue;
+            }
+            Forget(Registry.LocalMachine, SavedServices, service.Key);
+            if (exists && service.Value != "demand")
                 try
                 {
                     using (ServiceController controller = new ServiceController(service.Key))
@@ -333,8 +336,11 @@ static class RazerSoftware
             return;
         }
         for (int i = 0; i < StartupKeys.GetLength(0); i++)
-            foreach (string name in TakeSaved(hive, SavedStartup + StartupKeys[i, 1]).Keys)
+            foreach (string name in SavedNames(hive, SavedStartup + StartupKeys[i, 1]))
+            {
                 SetApproved(hive, StartupKeys[i, 1], name, 2);
+                Forget(hive, SavedStartup + StartupKeys[i, 1], name);
+            }
     }
 
     static void SetApproved(RegistryKey hive, string list, string name, byte state)
@@ -392,15 +398,25 @@ static class RazerSoftware
 
     static bool RestoreTasks()
     {
+        bool ok = true;
         dynamic root = TaskScheduler().GetFolder("\\");
-        foreach (string path in TakeSaved(Registry.LocalMachine, SavedTasks).Keys)
+        foreach (string path in SavedNames(Registry.LocalMachine, SavedTasks))
+        {
             try { root.GetTask(path).Enabled = true; }
-            catch (System.IO.IOException) { } // uninstalled since
-        return true;
+            catch (System.IO.FileNotFoundException) { }      // uninstalled since
+            catch (System.IO.DirectoryNotFoundException) { } // uninstalled since
+            catch (Exception)
+            {
+                ok = false;
+                continue;
+            }
+            Forget(Registry.LocalMachine, SavedTasks, path);
+        }
+        return ok;
     }
 
-    // Returns and forgets the recorded entries.
-    static Dictionary<string, string> TakeSaved(RegistryKey hive, string path)
+    // Returns the recorded entries. Forget each one only once it is restored, so a failure can be retried.
+    static Dictionary<string, string> Saved(RegistryKey hive, string path)
     {
         Dictionary<string, string> entries = new Dictionary<string, string>();
         using (RegistryKey key = hive.OpenSubKey(path))
@@ -410,8 +426,13 @@ static class RazerSoftware
             foreach (string name in key.GetValueNames())
                 entries[name] = (string)key.GetValue(name);
         }
-        hive.DeleteSubKey(path);
         return entries;
+    }
+
+    static void Forget(RegistryKey hive, string path, string name)
+    {
+        using (RegistryKey key = hive.OpenSubKey(path, true))
+            key.DeleteValue(name, false);
     }
 
     // Returns whether any Razer program is running, ending them all if asked.

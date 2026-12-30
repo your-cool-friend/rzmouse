@@ -12,7 +12,9 @@ There is nothing to install. You need 64-bit Windows 10 or 11.
 2. Windows may warn you because the app isn't signed. If you trust it, click **More info**, then **Run anyway**.
 3. The settings window opens. Closing it keeps the app in the tray by the clock; click the blue mouse icon to open it again. To quit, right-click the icon and choose **Exit**.
 
-**To update,** download the new version and open it. It closes the old one, replaces it in its folder and starts it again, with your settings unchanged. You can then delete the download. An old copy is found if it is running or starts with Windows; from version 1.1.2 on, it is always found unless you moved it.
+**To update,** click **Check for updates** in the settings window. If there is a newer version on GitHub, the app downloads it, replaces itself and starts again, with your settings unchanged. The app only goes online when you click that button.
+
+Versions before 1.1.3 don't have the button: download the new version and open it instead. It closes the old one, replaces it in its folder and starts it again. You can then delete the download. An old copy is found if it is running or starts with Windows; from version 1.1.2 on, it is always found unless you moved it.
 
 ## What it does
 
@@ -43,6 +45,8 @@ rzmouse dpi 1600
 rzmouse stages 400 800 1600
 rzmouse poll 1000
 ```
+
+If you keep it in the same folder as `rzmouse-tray.exe`, it is updated along with it.
 
 ## Build from source
 

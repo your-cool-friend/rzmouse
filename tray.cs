@@ -20,10 +20,13 @@ static class TrayProgram
             return RazerSoftware.SwitchMachine(true);
 
         bool tray = args.Contains(Installation.TrayArgument), updated = args.Contains(Installation.UpdatedArgument);
-        if (!updated && !args.Contains(Installation.HandedOverArgument) && Installation.HandOver(tray))
+        bool restarted = args.Contains(Installation.RestartedArgument);
+        if (restarted)
+            Installation.WaitForOldVersion();
+        else if (!updated && !args.Contains(Installation.HandedOverArgument) && Installation.HandOver(tray))
             return 0;
 
-        bool first;
+        bool first, restart, restartHidden;
         using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, Installation.RunningEvent, out first))
         {
             if (!first)
@@ -34,6 +37,7 @@ static class TrayProgram
             }
 
             Installation.RememberPath();
+            Task.Run(new Action(Installation.FinishUpdate));
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -44,11 +48,15 @@ static class TrayProgram
                     delegate { form.BeginInvoke(new Action(form.Open)); }, null, -1, false);
                 if (!tray)
                     form.Open();
-                if (updated)
-                    form.ShowUpdated();
+                if (updated || restarted)
+                    form.ShowUpdated(updated ? "You can delete the file you downloaded." : "The update is installed.");
                 Application.Run();
+                restart = form.RestartRequested;
+                restartHidden = form.RestartHidden;
             }
         }
+        if (restart)
+            Installation.Restart(restartHidden);
         return 0;
     }
 
@@ -63,12 +71,17 @@ sealed class MainForm : Form
     static readonly int[] Rates = { 125, 500, 1000, 2000, 4000, 8000 };
     static readonly int[] Presets = { 400, 800, 1600, 3200, 6400 }; // offered if the mouse has no stages
 
-    readonly Label title, status, message, divider, razerStatus, razerMessage;
+    // Set when an update replaced the program's file and the new version should start after this one closes.
+    public bool RestartRequested, RestartHidden;
+
+    const string UpdateHint = "Downloads and installs the newest version from GitHub.";
+
+    readonly Label title, status, message, divider, razerStatus, razerMessage, updateMessage;
     readonly StatCard dpiCard, rateCard;
     readonly FlatButton[] dpiButtons = new FlatButton[Mouse.MaxStages];
     readonly DpiBox[] dpiBoxes = new DpiBox[Mouse.MaxStages]; // replace the buttons while editing
     readonly FlatButton[] rateButtons = new FlatButton[Rates.Length];
-    readonly FlatButton edit, save, cancel, razerButton, uninstallButton;
+    readonly FlatButton edit, save, cancel, razerButton, uninstallButton, updateButton;
     readonly ToggleSwitch startup;
     readonly NotifyIcon tray;
     readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
@@ -84,7 +97,7 @@ sealed class MainForm : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(420, 540);
+        ClientSize = new Size(420, 628);
         Text = "Mouse settings";
         Font = new Font("Segoe UI", 9.5f);
         BackColor = Theme.Back;
@@ -162,6 +175,12 @@ sealed class MainForm : Form
         uninstallButton = AddButton("Uninstall...", 296, 490, 104, 32);
         uninstallButton.Enabled = false;
         uninstallButton.Click += delegate { UninstallRazer(); };
+
+        AddLabel("", 20, 538, 380, 1, Theme.Text).BackColor = Theme.Hover;
+        AddLabel("Version " + Application.ProductVersion, 17, 550, 220, 28, Theme.Text).Font = heading;
+        updateMessage = AddLabel(UpdateHint, 17, 578, 240, 38, Theme.Muted);
+        updateButton = AddButton("Check for updates", 268, 570, 132, 32);
+        updateButton.Click += delegate { UpdateApp(); };
         ResumeLayout(false);
         PerformAutoScale();
         Arrange(dpiButtons, dpiButtons.Length);
@@ -193,6 +212,8 @@ sealed class MainForm : Form
         {
             EndEdit(); // drop edits abandoned when the window was closed
             startup.Checked = Installation.StartsWithWindows(); // may have changed in Task Manager
+            if (updateButton.Enabled)
+                updateMessage.Text = UpdateHint;
             Start(null);
             ShowRazer(null);
         }
@@ -201,10 +222,49 @@ sealed class MainForm : Form
         Activate();
     }
 
-    public void ShowUpdated()
+    public void ShowUpdated(string text)
     {
-        tray.ShowBalloonTip(5000, "Updated to version " + Application.ProductVersion,
-            "You can delete the file you downloaded.", ToolTipIcon.Info);
+        tray.ShowBalloonTip(5000, "Updated to version " + Application.ProductVersion, text, ToolTipIcon.Info);
+    }
+
+    // Installs the newest release, if there is one, and restarts.
+    async void UpdateApp()
+    {
+        updateButton.Enabled = false;
+        updateMessage.Text = "Checking...";
+        string result;
+        try
+        {
+            Release latest = await Task.Run(new Func<Release>(Updater.Latest));
+            if (!Updater.IsNewer(latest))
+                result = "You have the latest version.";
+            else
+            {
+                updateMessage.Text = "Downloading version " + latest.Version + "...";
+                byte[] file = await Task.Run(() => Updater.Download(latest));
+                if (razerBusy)
+                    result = "Finish changing Razer's software first, then try again.";
+                else
+                {
+                    await mouseGate.WaitAsync(); // let a change to the mouse finish
+                    if (await Task.Run(() => Installation.ReplaceSelf(file)))
+                    {
+                        RestartRequested = true;
+                        RestartHidden = !Visible;
+                        Application.Exit();
+                        return;
+                    }
+                    mouseGate.Release();
+                    result = "Could not replace the app's file. Its folder may be write-protected.";
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            result = e.Message;
+        }
+        updateMessage.Text = result;
+        updateButton.Enabled = true;
     }
 
     protected override void OnHandleCreated(EventArgs e)

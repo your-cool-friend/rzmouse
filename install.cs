@@ -1,10 +1,11 @@
-// Starting with Windows, and updating an older copy of the tray app when a newer one is opened.
+// Starting with Windows, and replacing older copies of the app with newer ones.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -15,6 +16,7 @@ static class Installation
     public const string TrayArgument = "--tray";
     public const string UpdatedArgument = "--updated";      // started by the newer copy that replaced this file
     public const string HandedOverArgument = "--installed"; // started by another copy that then closed
+    public const string RestartedArgument = "--restarted";  // started by the older version of this file it replaced
     public const string RunningEvent = @"Local\rzmouse-show";
 
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -22,6 +24,7 @@ static class Installation
     const string RunName = "rzmouse";
     const string OwnKey = @"Software\rzmouse", PathName = "Path"; // where the app last ran
     const string FileName = "rzmouse-tray.exe"; // in the file's version info, so it survives renaming
+    const string CommandLineName = "rzmouse.exe"; // optional; also a resource of this program
 
     static readonly string Self = Application.ExecutablePath;
 
@@ -45,9 +48,11 @@ static class Installation
         if (old.Count > 0)
         {
             Close(old);
+            byte[] content = File.ReadAllBytes(Self);
             foreach (string path in old)
-                if (Replace(path))
+                if (Replace(path, content))
                 {
+                    DeleteSoon(path + ".old");
                     updated = true;
                     home = home ?? path;
                 }
@@ -69,6 +74,49 @@ static class Installation
         catch (Win32Exception)
         {
             return false; // run from here instead
+        }
+    }
+
+    // Replaces the running program's file. Windows allows renaming it but not deleting it,
+    // so the new version removes the renamed file in FinishUpdate.
+    public static bool ReplaceSelf(byte[] content)
+    {
+        return Replace(Self, content);
+    }
+
+    public static void Restart(bool tray)
+    {
+        ProcessStartInfo info = new ProcessStartInfo(Self, RestartedArgument + (tray ? " " + TrayArgument : ""));
+        info.UseShellExecute = false;
+        using (Process.Start(info)) { }
+    }
+
+    // Waits for the version that started this one to close.
+    public static void WaitForOldVersion()
+    {
+        EventWaitHandle running;
+        for (int i = 0; i < 100 && EventWaitHandle.TryOpenExisting(RunningEvent, out running); i++)
+        {
+            running.Dispose();
+            Thread.Sleep(100);
+        }
+    }
+
+    // Removes what ReplaceSelf left, and updates an older command-line program in the same folder.
+    public static void FinishUpdate()
+    {
+        DeleteSoon(Self + ".old");
+
+        string path = Path.Combine(Path.GetDirectoryName(Self), CommandLineName);
+        Version version = VersionOf(path, CommandLineName);
+        if (version == null || version >= VersionOf(Self))
+            return;
+        using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(CommandLineName))
+        using (MemoryStream content = new MemoryStream())
+        {
+            resource.CopyTo(content);
+            if (Replace(path, content.ToArray()))
+                DeleteSoon(path + ".old");
         }
     }
 
@@ -152,12 +200,12 @@ static class Installation
     }
 
     // Returns null if the file is missing or is not this app. Versions before 1.1.2 report 0.0.0.0.
-    static Version VersionOf(string path)
+    static Version VersionOf(string path, string originalName = FileName)
     {
         try
         {
             FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
-            return Same(info.OriginalFilename, FileName)
+            return Same(info.OriginalFilename, originalName)
                 ? new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart) : null;
         }
         catch (Exception) // the path comes from the registry and can be anything
@@ -198,14 +246,15 @@ static class Installation
         });
     }
 
-    // Puts this version in place of an older file. Returns false, leaving the old file, if that is not possible.
-    static bool Replace(string path)
+    // Puts a new version in place of a file, which is renamed to .old.
+    // Returns false, leaving the file as it was, if that is not possible.
+    static bool Replace(string path, byte[] content)
     {
         string fresh = path + ".new", backup = path + ".old";
         for (int attempt = 0; attempt < 12; attempt++)
             try
             {
-                File.WriteAllBytes(fresh, File.ReadAllBytes(Self));
+                File.WriteAllBytes(fresh, content);
                 File.Delete(backup);
                 File.Move(path, backup);
                 try
@@ -217,7 +266,6 @@ static class Installation
                     File.Move(backup, path);
                     throw;
                 }
-                DeleteSoon(backup);
                 return true;
             }
             catch (IOException)
